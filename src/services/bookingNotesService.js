@@ -76,6 +76,18 @@ function requireNoteIdIndex(notes, noteId) {
   return matches[0];
 }
 
+export function assertBookingNoteIdUnambiguous(booking, noteId) {
+  const notes = booking?.cleaning_checklist?.meta?.notes;
+  if (!Array.isArray(notes)) return;
+  const matches = notes.filter((note) => note?.id === noteId);
+  if (matches.length > 1) {
+    throw new BookingNoteError(
+      "BOOKING_NOTE_ID_CONFLICT",
+      "Die ausgewählte Notiz ist nicht eindeutig. Die Änderung wurde aus Sicherheitsgründen abgebrochen."
+    );
+  }
+}
+
 function normalizeNoteText(value) {
   const text = String(value || "").trim().slice(0, 500);
   if (!text) throw new BookingNoteError("INVALID_BOOKING_NOTE_TEXT", "Die Notiz darf nicht leer sein.");
@@ -185,6 +197,7 @@ export function appendBookingNote(booking, note, { now = () => new Date(), id = 
 }
 
 export function editBookingNote(booking, noteId, updates, { now = () => new Date(), id = randomUUID } = {}) {
+  assertBookingNoteIdUnambiguous(booking, noteId);
   const cleaning = normalizeBookingNoteIdentities(booking, { id });
   const notes = Array.isArray(cleaning.meta.notes) ? cleaning.meta.notes : [];
   const index = requireNoteIdIndex(notes, noteId);
@@ -207,6 +220,7 @@ export function editBookingNote(booking, noteId, updates, { now = () => new Date
 }
 
 export function deleteBookingNote(booking, noteId, { id = randomUUID } = {}) {
+  assertBookingNoteIdUnambiguous(booking, noteId);
   const cleaning = normalizeBookingNoteIdentities(booking, { id });
   const notes = Array.isArray(cleaning.meta.notes) ? cleaning.meta.notes : [];
   const index = requireNoteIdIndex(notes, noteId);

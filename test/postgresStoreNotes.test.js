@@ -30,6 +30,19 @@ function createClient(initialNotes, meta = {}) {
   };
 }
 
+function createTransactionalClient(initialNotes, meta = {}) {
+  const client = createClient(initialNotes, meta);
+  const baseQuery = client.query.bind(client);
+  client.events = [];
+  client.query = async (sql, values = []) => {
+    client.events.push(sql);
+    if (["BEGIN", "COMMIT", "ROLLBACK"].includes(sql)) return { rows: [] };
+    return baseQuery(sql, values);
+  };
+  client.release = (error) => client.events.push(error ? ["release", error] : "release");
+  return client;
+}
+
 test("PostgreSQL resolver locks the row, persists legacy ids, and edits the bound id", async () => {
   const client = createClient([
     { type: "allgemein", text: "Erste" },
@@ -74,6 +87,34 @@ test("PostgreSQL migration repairs duplicate identities and stale numbers under 
     resolveBookingNoteIdWithClient(client, "booking-1", 7),
     (err) => err?.code === "BOOKING_NOTE_NOT_FOUND"
   );
+});
+
+test("PostgreSQL mutations roll back without updating an originally ambiguous requested id", async (t) => {
+  const duplicate = "00000000-0000-4000-8000-000000000302";
+  for (const [name, mutate] of [
+    ["edit", (client) => editBookingNoteWithClient(client, "booking-1", duplicate, { text: "Nicht ändern" })],
+    ["delete", (client) => deleteBookingNoteWithClient(client, "booking-1", duplicate)],
+  ]) {
+    await t.test(name, async () => {
+      const original = [
+        { id: duplicate, number: 1, text: "A" },
+        { id: duplicate, number: 2, text: "B" },
+      ];
+      const client = createTransactionalClient(original);
+
+      await assert.rejects(
+        withTransaction(() => mutate(client), { connect: async () => client }),
+        (err) => err?.code === "BOOKING_NOTE_ID_CONFLICT"
+      );
+
+      assert.deepEqual(client.notes, original);
+      assert.deepEqual(client.events.filter((event) => typeof event === "string" && /^(BEGIN|COMMIT|ROLLBACK)$/.test(event)), [
+        "BEGIN",
+        "ROLLBACK",
+      ]);
+      assert.equal(client.queries.some(({ sql }) => sql.startsWith("UPDATE bookings SET cleaning_checklist")), false);
+    });
+  }
 });
 
 test("PostgreSQL transaction commits and releases a healthy client normally", async () => {

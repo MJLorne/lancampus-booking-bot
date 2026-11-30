@@ -242,7 +242,7 @@ test("migrates legacy note numbers once and never reuses gaps", () => {
   assert.equal(afterAppend.meta.next_note_number, 6);
 });
 
-test("repairs missing malformed and duplicate note ids and fails closed on id ambiguity", () => {
+test("repairs missing malformed and duplicate note ids during resolution", () => {
   const duplicate = "00000000-0000-4000-8000-000000000010";
   const replacements = [
     "00000000-0000-4000-8000-000000000011",
@@ -269,20 +269,54 @@ test("repairs missing malformed and duplicate note ids and fails closed on id am
   assert.equal(migrated.noteId, replacements[2]);
   assert.deepEqual(migrated.cleaning.meta.notes.map((note) => note.id), [duplicate, ...replacements]);
   assert.equal(new Set(migrated.cleaning.meta.notes.map((note) => note.id)).size, 4);
+});
+
+test("stable-id mutations fail closed on an originally duplicated requested id", () => {
+  const duplicate = "00000000-0000-4000-8000-000000000010";
+  const booking = {
+    cleaning_checklist: {
+      meta: {
+        notes: [
+          { id: duplicate, number: 1, text: "A" },
+          { id: duplicate, number: 2, text: "B" },
+        ],
+      },
+    },
+  };
+  const original = structuredClone(booking);
 
   assert.throws(
-    () => editBookingNote({
-      cleaning_checklist: {
-        meta: {
-          notes: [
-            { id: duplicate, number: 1, text: "A" },
-            { id: duplicate, number: 2, text: "B" },
-          ],
-        },
-      },
-    }, duplicate, { text: "Nicht ändern" }, { id: () => duplicate }),
+    () => editBookingNote(booking, duplicate, { text: "Nicht ändern" }),
     (err) => err?.code === "BOOKING_NOTE_ID_CONFLICT"
   );
+  assert.throws(
+    () => deleteBookingNote(booking, duplicate),
+    (err) => err?.code === "BOOKING_NOTE_ID_CONFLICT"
+  );
+  assert.deepEqual(booking, original);
+});
+
+test("stable-id mutations still repair duplicate ids that do not match the target", () => {
+  const duplicate = "00000000-0000-4000-8000-000000000010";
+  const booking = {
+    cleaning_checklist: {
+      meta: {
+        notes: [
+          { id: NOTE_ID_1, number: 1, text: "Ziel" },
+          { id: duplicate, number: 2, text: "Legacy A" },
+          { id: duplicate, number: 3, text: "Legacy B" },
+        ],
+      },
+    },
+  };
+
+  const edited = editBookingNote(booking, NOTE_ID_1, { text: "Bearbeitet" });
+  assert.equal(edited.meta.notes[0].text, "Bearbeitet");
+  assert.equal(new Set(edited.meta.notes.map((note) => note.id)).size, 3);
+
+  const deleted = deleteBookingNote(booking, NOTE_ID_1);
+  assert.deepEqual(deleted.meta.notes.map((note) => note.text), ["Legacy A", "Legacy B"]);
+  assert.equal(new Set(deleted.meta.notes.map((note) => note.id)).size, 2);
 });
 
 test("keeps the newest 50 notes without reusing dropped numbers", () => {

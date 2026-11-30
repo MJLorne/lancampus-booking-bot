@@ -2,6 +2,7 @@ import pg from "pg";
 import { config } from "../config.js";
 import {
   appendBookingNote,
+  assertBookingNoteIdUnambiguous,
   deleteBookingNote as deleteBookingNoteInChecklist,
   editBookingNote as editBookingNoteInChecklist,
   normalizeBookingNoteIdentities,
@@ -253,7 +254,7 @@ export async function updateBooking(bookingId, patch) {
   return mapRow(res.rows[0]);
 }
 
-async function mutateCleaningChecklistWithClient(client, bookingId, mutate) {
+async function mutateCleaningChecklistWithClient(client, bookingId, mutate, { beforeNormalize } = {}) {
   const selected = await client.query(
     "SELECT * FROM bookings WHERE booking_id = $1 FOR UPDATE",
     [String(bookingId)]
@@ -261,6 +262,7 @@ async function mutateCleaningChecklistWithClient(client, bookingId, mutate) {
   const booking = mapRow(selected.rows[0]);
   if (!booking) return null;
 
+  beforeNormalize?.(booking);
   const cleaning = normalizeBookingNoteIdentities(booking);
   const nextCleaning = await mutate(cleaning, booking);
   const updated = await client.query(
@@ -321,8 +323,15 @@ export async function resolveBookingNoteId(bookingId, number) {
 }
 
 export async function editBookingNoteWithClient(client, bookingId, noteId, updates) {
-  return mutateCleaningChecklistWithClient(client, bookingId, (cleaning, booking) =>
-    editBookingNoteInChecklist({ ...booking, cleaning_checklist: cleaning }, noteId, updates)
+  return mutateCleaningChecklistWithClient(
+    client,
+    bookingId,
+    (cleaning, booking) => editBookingNoteInChecklist(
+      { ...booking, cleaning_checklist: cleaning },
+      noteId,
+      updates
+    ),
+    { beforeNormalize: (booking) => assertBookingNoteIdUnambiguous(booking, noteId) }
   );
 }
 
@@ -332,10 +341,15 @@ export async function editBookingNote(bookingId, noteId, updates) {
 
 export async function deleteBookingNoteWithClient(client, bookingId, noteId) {
   let deletedNote;
-  const booking = await mutateCleaningChecklistWithClient(client, bookingId, (cleaning, currentBooking) => {
-    deletedNote = cleaning.meta?.notes?.find((note) => note?.id === noteId);
-    return deleteBookingNoteInChecklist({ ...currentBooking, cleaning_checklist: cleaning }, noteId);
-  });
+  const booking = await mutateCleaningChecklistWithClient(
+    client,
+    bookingId,
+    (cleaning, currentBooking) => {
+      deletedNote = cleaning.meta?.notes?.find((note) => note?.id === noteId);
+      return deleteBookingNoteInChecklist({ ...currentBooking, cleaning_checklist: cleaning }, noteId);
+    },
+    { beforeNormalize: (currentBooking) => assertBookingNoteIdUnambiguous(currentBooking, noteId) }
+  );
   return booking ? { booking, deletedNote } : null;
 }
 

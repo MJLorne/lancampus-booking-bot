@@ -2,6 +2,7 @@ import fs from "fs/promises";
 import { bookingsFile, config } from "../config.js";
 import {
   appendBookingNote,
+  assertBookingNoteIdUnambiguous,
   deleteBookingNote as deleteBookingNoteInChecklist,
   editBookingNote as editBookingNoteInChecklist,
   normalizeBookingNoteIdentities,
@@ -89,12 +90,13 @@ export async function updateBooking(bookingId, patch) {
   });
 }
 
-export async function mutateCleaningChecklist(bookingId, mutate) {
+export async function mutateCleaningChecklist(bookingId, mutate, { beforeNormalize } = {}) {
   return withLock(async () => {
     const bookings = await loadBookings();
     const idx = bookings.findIndex((b) => String(b.booking_id) === String(bookingId));
     if (idx < 0) return null;
 
+    beforeNormalize?.(bookings[idx]);
     const cleaning = normalizeBookingNoteIdentities(bookings[idx]);
     const nextCleaning = await mutate(cleaning, bookings[idx]);
     bookings[idx] = {
@@ -131,17 +133,27 @@ export async function resolveBookingNoteId(bookingId, number) {
 }
 
 export async function editBookingNote(bookingId, noteId, updates) {
-  return mutateCleaningChecklist(bookingId, (cleaning, booking) =>
-    editBookingNoteInChecklist({ ...booking, cleaning_checklist: cleaning }, noteId, updates)
+  return mutateCleaningChecklist(
+    bookingId,
+    (cleaning, booking) => editBookingNoteInChecklist(
+      { ...booking, cleaning_checklist: cleaning },
+      noteId,
+      updates
+    ),
+    { beforeNormalize: (booking) => assertBookingNoteIdUnambiguous(booking, noteId) }
   );
 }
 
 export async function deleteBookingNote(bookingId, noteId) {
   let deletedNote;
-  const booking = await mutateCleaningChecklist(bookingId, (cleaning, currentBooking) => {
-    deletedNote = cleaning.meta?.notes?.find((note) => note?.id === noteId);
-    return deleteBookingNoteInChecklist({ ...currentBooking, cleaning_checklist: cleaning }, noteId);
-  });
+  const booking = await mutateCleaningChecklist(
+    bookingId,
+    (cleaning, currentBooking) => {
+      deletedNote = cleaning.meta?.notes?.find((note) => note?.id === noteId);
+      return deleteBookingNoteInChecklist({ ...currentBooking, cleaning_checklist: cleaning }, noteId);
+    },
+    { beforeNormalize: (currentBooking) => assertBookingNoteIdUnambiguous(currentBooking, noteId) }
+  );
   return booking ? { booking, deletedNote } : null;
 }
 

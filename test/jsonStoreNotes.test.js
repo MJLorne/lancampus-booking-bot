@@ -182,6 +182,36 @@ test("JSON store binds a displayed number to a stable id before concurrent shift
   assert.deepEqual(afterConflict.cleaning_checklist.meta.notes.map((note) => note.text), ["Dritte"]);
 });
 
+test("JSON store rejects an originally duplicated requested id without persisting repairs", async () => {
+  await resetStore();
+  const duplicate = "00000000-0000-4000-8000-000000000202";
+  const original = [{
+    booking_id: "booking-1",
+    channel_id: "channel-1",
+    cleaning_checklist: {
+      meta: {
+        notes: [
+          { id: duplicate, number: 1, text: "A" },
+          { id: duplicate, number: 2, text: "B" },
+        ],
+      },
+    },
+  }];
+  await store.saveBookings(original);
+
+  await assert.rejects(
+    store.editBookingNote("booking-1", duplicate, { text: "Nicht ändern" }),
+    (err) => err?.code === "BOOKING_NOTE_ID_CONFLICT"
+  );
+  assert.deepEqual(await store.loadBookings(), original);
+
+  await assert.rejects(
+    store.deleteBookingNote("booking-1", duplicate),
+    (err) => err?.code === "BOOKING_NOTE_ID_CONFLICT"
+  );
+  assert.deepEqual(await store.loadBookings(), original);
+});
+
 test.after(async () => {
   await fs.rm(dataDir, { recursive: true, force: true });
 });
