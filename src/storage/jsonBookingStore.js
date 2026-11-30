@@ -1,6 +1,10 @@
 import fs from "fs/promises";
 import { bookingsFile, config } from "../config.js";
-import { appendBookingNote } from "../services/bookingNotesService.js";
+import {
+  appendBookingNote,
+  deleteBookingNote as deleteBookingNoteInChecklist,
+  editBookingNote as editBookingNoteInChecklist,
+} from "../services/bookingNotesService.js";
 import { normalizeCleaningChecklist } from "../services/cleaningService.js";
 
 let writeQueue = Promise.resolve();
@@ -106,6 +110,18 @@ export async function mutateCleaningChecklist(bookingId, mutate) {
 export async function addBookingNote(bookingId, note) {
   return mutateCleaningChecklist(bookingId, (cleaning, booking) =>
     appendBookingNote({ ...booking, cleaning_checklist: cleaning }, note)
+  );
+}
+
+export async function editBookingNote(bookingId, number, updates) {
+  return mutateCleaningChecklist(bookingId, (cleaning, booking) =>
+    editBookingNoteInChecklist({ ...booking, cleaning_checklist: cleaning }, number, updates)
+  );
+}
+
+export async function deleteBookingNote(bookingId, number) {
+  return mutateCleaningChecklist(bookingId, (cleaning, booking) =>
+    deleteBookingNoteInChecklist({ ...booking, cleaning_checklist: cleaning }, number)
   );
 }
 

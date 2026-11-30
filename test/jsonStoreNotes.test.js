@@ -51,6 +51,51 @@ test("JSON store serializes a cleaning mutation with a note append", async () =>
   assert.equal(booking.cleaning_checklist.meta.notes[0].text, "Kabel defekt");
 });
 
+test("JSON store atomically edits a numbered note without losing concurrent checklist changes", async () => {
+  await resetStore();
+  await store.addBookingNote("booking-1", {
+    type: "allgemein",
+    text: "Alt",
+    created_by: "creator-1",
+    created_by_name: "Ersteller",
+  });
+
+  const cleaningUpdate = store.mutateCleaningChecklist("booking-1", async (cleaning) => {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    cleaning.areas.gaming.tasks.plaetze.done = true;
+    return cleaning;
+  });
+  const noteUpdate = store.editBookingNote("booking-1", 1, {
+    type: "schaden",
+    text: "Neu",
+    updated_by: "editor-1",
+    updated_by_name: "Bearbeiter",
+  });
+
+  await Promise.all([cleaningUpdate, noteUpdate]);
+  const booking = await store.getBooking("booking-1");
+  assert.equal(booking.cleaning_checklist.areas.gaming.tasks.plaetze.done, true);
+  assert.equal(booking.cleaning_checklist.meta.notes[0].text, "Neu");
+  assert.equal(booking.cleaning_checklist.meta.notes[0].type, "schaden");
+  assert.equal(booking.cleaning_checklist.meta.notes[0].created_by, "creator-1");
+  assert.equal(booking.cleaning_checklist.meta.notes[0].updated_by, "editor-1");
+});
+
+test("JSON store deletes only the selected note by its displayed number", async () => {
+  await resetStore();
+  await store.addBookingNote("booking-1", { type: "allgemein", text: "Erste" });
+  await store.addBookingNote("booking-1", { type: "schaden", text: "Zweite" });
+  await store.addBookingNote("booking-1", { type: "fundsache", text: "Dritte" });
+
+  await store.deleteBookingNote("booking-1", 2);
+
+  const booking = await store.getBooking("booking-1");
+  assert.deepEqual(
+    booking.cleaning_checklist.meta.notes.map((note) => note.text),
+    ["Erste", "Dritte"]
+  );
+});
+
 test.after(async () => {
   await fs.rm(dataDir, { recursive: true, force: true });
 });

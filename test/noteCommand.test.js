@@ -25,6 +25,34 @@ function createNoteInteraction({ type = "sonderwunsch", text = "Beamer vorbereit
   return { interaction, events };
 }
 
+function createNoteManagementInteraction(commandName, {
+  number = 2,
+  text = "Neuer Text",
+  type = null,
+} = {}) {
+  const events = [];
+  const interaction = {
+    commandName,
+    channel: { id: "channel-1" },
+    member: { displayName: "Lukas" },
+    user: { id: "user-1", username: "lukas" },
+    options: {
+      getInteger(name) {
+        return name === "nummer" ? number : null;
+      },
+      getString(name) {
+        if (name === "text") return text;
+        if (name === "typ") return type;
+        return null;
+      },
+    },
+    isChatInputCommand: () => true,
+    deferReply: async (payload) => events.push({ kind: "defer", payload }),
+    editReply: async (payload) => events.push({ kind: "edit", payload }),
+  };
+  return { interaction, events };
+}
+
 test("/notiz stores a structured note without overwriting an old checklist", async () => {
   const oldChecklist = {
     version: 1,
@@ -137,4 +165,146 @@ test("/notiz reports a saved note separately from a failed overview refresh", as
   assert.equal(addCalls, 1);
   assert.match(events.at(-1).content, /Sonderwunsch wurde gespeichert/);
   assert.match(events.at(-1).content, /Übersicht konnte nicht aktualisiert werden/);
+});
+
+test("/notiz-bearbeiten persists the selected number before refreshing the overview", async () => {
+  const booking = { booking_id: "booking-1", cleaning_checklist: {} };
+  const updatedBooking = { ...booking, cleaning_checklist: { meta: { notes: [{ text: "Neu" }] } } };
+  const calls = [];
+  const { interaction, events } = createNoteManagementInteraction("notiz-bearbeiten", {
+    number: 2,
+    text: "  Neu  ",
+    type: "schaden",
+  });
+
+  const handled = await handleChatInputCommand(interaction, {
+    store: {
+      getBookingByChannelId: async () => booking,
+      editBookingNote: async (bookingId, number, updates) => {
+        calls.push({ kind: "persist", bookingId, number, updates });
+        return updatedBooking;
+      },
+    },
+    client: {},
+    syncBookingChannelFn: async ({ booking: syncedBooking }) => {
+      calls.push({ kind: "sync", booking: syncedBooking });
+    },
+  });
+
+  assert.equal(handled, true);
+  assert.equal(events[0].kind, "defer");
+  assert.equal(calls[0].kind, "persist");
+  assert.deepEqual(calls[0], {
+    kind: "persist",
+    bookingId: "booking-1",
+    number: 2,
+    updates: {
+      type: "schaden",
+      text: "  Neu  ",
+      updated_by: "user-1",
+      updated_by_name: "Lukas",
+    },
+  });
+  assert.deepEqual(calls[1], { kind: "sync", booking: updatedBooking });
+  assert.match(events.at(-1).payload.content, /Notiz Nr\. 2 bearbeitet/);
+});
+
+test("/notiz-löschen persists the deletion before refreshing the overview", async () => {
+  const booking = { booking_id: "booking-1", cleaning_checklist: {} };
+  const updatedBooking = { ...booking, cleaning_checklist: { meta: { notes: [] } } };
+  const calls = [];
+  const { interaction, events } = createNoteManagementInteraction("notiz-löschen", { number: 3 });
+
+  const handled = await handleChatInputCommand(interaction, {
+    store: {
+      getBookingByChannelId: async () => booking,
+      deleteBookingNote: async (bookingId, number) => {
+        calls.push({ kind: "persist", bookingId, number });
+        return updatedBooking;
+      },
+    },
+    client: {},
+    syncBookingChannelFn: async ({ booking: syncedBooking }) => {
+      calls.push({ kind: "sync", booking: syncedBooking });
+    },
+  });
+
+  assert.equal(handled, true);
+  assert.equal(events[0].kind, "defer");
+  assert.deepEqual(calls, [
+    { kind: "persist", bookingId: "booking-1", number: 3 },
+    { kind: "sync", booking: updatedBooking },
+  ]);
+  assert.match(events.at(-1).payload.content, /Notiz Nr\. 3 gelöscht/);
+});
+
+test("note management commands reject channels without a booking after an ephemeral defer", async (t) => {
+  for (const commandName of ["notiz-bearbeiten", "notiz-löschen"]) {
+    await t.test(commandName, async () => {
+      const { interaction, events } = createNoteManagementInteraction(commandName);
+      const handled = await handleChatInputCommand(interaction, {
+        store: { getBookingByChannelId: async () => null },
+        client: {},
+      });
+
+      assert.equal(handled, true);
+      assert.equal(events[0].kind, "defer");
+      assert.ok(events[0].payload.flags);
+      assert.match(events.at(-1).payload.content, /keine Buchung gefunden/);
+    });
+  }
+});
+
+test("note management commands report nonexistent note numbers without refreshing", async (t) => {
+  const cases = [
+    ["notiz-bearbeiten", "editBookingNote"],
+    ["notiz-löschen", "deleteBookingNote"],
+  ];
+  for (const [commandName, methodName] of cases) {
+    await t.test(commandName, async () => {
+      let syncCalls = 0;
+      const { interaction, events } = createNoteManagementInteraction(commandName, { number: 99 });
+      const handled = await handleChatInputCommand(interaction, {
+        store: {
+          getBookingByChannelId: async () => ({ booking_id: "booking-1" }),
+          [methodName]: async () => {
+            throw new Error("Notiz Nr. 99 wurde nicht gefunden.");
+          },
+        },
+        client: {},
+        syncBookingChannelFn: async () => { syncCalls += 1; },
+      });
+
+      assert.equal(handled, true);
+      assert.equal(syncCalls, 0);
+      assert.equal(events.at(-1).payload.content, "❌ Notiz Nr. 99 wurde nicht gefunden.");
+    });
+  }
+});
+
+test("note management commands distinguish saved changes from overview sync failures", async (t) => {
+  const cases = [
+    ["notiz-bearbeiten", "editBookingNote", /wurde bearbeitet/],
+    ["notiz-löschen", "deleteBookingNote", /wurde gelöscht/],
+  ];
+  for (const [commandName, methodName, successPattern] of cases) {
+    await t.test(commandName, async () => {
+      const booking = { booking_id: "booking-1" };
+      const { interaction, events } = createNoteManagementInteraction(commandName);
+      const handled = await handleChatInputCommand(interaction, {
+        store: {
+          getBookingByChannelId: async () => booking,
+          [methodName]: async () => booking,
+        },
+        client: {},
+        syncBookingChannelFn: async () => {
+          throw new Error("Discord unavailable");
+        },
+      });
+
+      assert.equal(handled, true);
+      assert.match(events.at(-1).payload.content, successPattern);
+      assert.match(events.at(-1).payload.content, /Übersicht konnte nicht aktualisiert werden/);
+    });
+  }
 });

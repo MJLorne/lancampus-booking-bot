@@ -144,12 +144,13 @@ function renderBookingNotes(cleaning) {
 
   const visibleNotes = notes.slice(-5);
   const hiddenCount = notes.length - visibleNotes.length;
-  const lines = visibleNotes.map((note) => {
+  const lines = visibleNotes.map((note, index) => {
+    const number = hiddenCount + index + 1;
     const label = labels[note?.type] || labels.allgemein;
     const rawText = escapeDiscordMentions(note?.text);
     const text = rawText.length > 180 ? `${rawText.slice(0, 177)}…` : rawText || "—";
     const author = escapeDiscordMentions(note?.created_by_name);
-    return `• **${label}:** ${text}${author ? ` _(von ${author})_` : ""}`;
+    return `• **Nr. ${number} · ${label}:** ${text}${author ? ` _(von ${author})_` : ""}`;
   });
   if (hiddenCount > 0) lines.unshift(`_${hiddenCount} ältere Notiz${hiddenCount === 1 ? "" : "en"} ausgeblendet._`);
   return lines.join("\n");
