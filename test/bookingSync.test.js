@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { syncBookingChannel } from "../src/services/bookingService.js";
+import { ensureCleaningOverviewPinned, syncBookingChannel } from "../src/services/bookingService.js";
 
 function deferred() {
   let resolve;
@@ -150,4 +150,72 @@ test("duration telemetry failure does not mask a sync error", async () => {
   } finally {
     console.info = originalInfo;
   }
+});
+
+test("cleaning overview migrates note identities before rendering stable numbers", async () => {
+  let mutationCalls = 0;
+  let renderedContent;
+  const booking = {
+    booking_id: "booking-1",
+    cleaning_overview_message_id: "cleaning-message-1",
+    cleaning_checklist: {
+      meta: {
+        notes: [{
+          id: "00000000-0000-4000-8000-000000000401",
+          number: 42,
+          type: "allgemein",
+          text: "Stabil",
+        }],
+      },
+    },
+  };
+  const message = {
+    id: booking.cleaning_overview_message_id,
+    edit: async ({ content }) => { renderedContent = content; },
+  };
+  const store = {
+    mutateCleaningChecklist: async (_bookingId, mutate) => {
+      mutationCalls += 1;
+      const cleaning = await mutate(booking.cleaning_checklist);
+      return { ...booking, cleaning_checklist: cleaning };
+    },
+  };
+  const channel = {
+    messages: {
+      fetch: async () => message,
+      fetchPins: async () => [message],
+    },
+  };
+
+  await ensureCleaningOverviewPinned({ channel, bookingId: booking.booking_id, store });
+
+  assert.equal(mutationCalls, 1);
+  assert.match(renderedContent, /Nr\. 42 · Notiz/);
+  assert.doesNotMatch(renderedContent, /Nr\. 1 · Notiz/);
+});
+
+test("cleaning overview edit failure is observable to management commands", async () => {
+  const editError = new Error("Discord edit failed");
+  const message = {
+    id: "cleaning-message-1",
+    edit: async () => { throw editError; },
+  };
+  const channel = {
+    messages: {
+      fetch: async () => message,
+      fetchPins: async () => [message],
+    },
+  };
+  const store = {
+    getBooking: async () => ({
+      booking_id: "booking-1",
+      cleaning_overview_message_id: message.id,
+      cleaning_checklist: {},
+    }),
+  };
+
+  await assert.rejects(
+    ensureCleaningOverviewPinned({ channel, bookingId: "booking-1", store }),
+    editError
+  );
 });

@@ -1,7 +1,13 @@
 import pg from "pg";
 import { config } from "../config.js";
-import { appendBookingNote } from "../services/bookingNotesService.js";
-import { normalizeCleaningChecklist } from "../services/cleaningService.js";
+import {
+  appendBookingNote,
+  assertBookingNoteIdUnambiguous,
+  deleteBookingNote as deleteBookingNoteInChecklist,
+  editBookingNote as editBookingNoteInChecklist,
+  normalizeBookingNoteIdentities,
+  resolveBookingNoteId as resolveBookingNoteIdInChecklist,
+} from "../services/bookingNotesService.js";
 
 const { Pool } = pg;
 
@@ -248,40 +254,107 @@ export async function updateBooking(bookingId, patch) {
   return mapRow(res.rows[0]);
 }
 
-export async function mutateCleaningChecklist(bookingId, mutate) {
-  const client = await pool.connect();
+async function mutateCleaningChecklistWithClient(client, bookingId, mutate, { beforeNormalize } = {}) {
+  const selected = await client.query(
+    "SELECT * FROM bookings WHERE booking_id = $1 FOR UPDATE",
+    [String(bookingId)]
+  );
+  const booking = mapRow(selected.rows[0]);
+  if (!booking) return null;
+
+  beforeNormalize?.(booking);
+  const cleaning = normalizeBookingNoteIdentities(booking);
+  const nextCleaning = await mutate(cleaning, booking);
+  const updated = await client.query(
+    "UPDATE bookings SET cleaning_checklist = $2::jsonb, updated_at = NOW() WHERE booking_id = $1 RETURNING *",
+    [String(bookingId), JSON.stringify(normalizeBookingNoteIdentities({
+      ...booking,
+      cleaning_checklist: nextCleaning ?? cleaning,
+    }))]
+  );
+  return mapRow(updated.rows[0]);
+}
+
+export async function withTransaction(operation, { connect = () => pool.connect() } = {}) {
+  const client = await connect();
+  let releaseError;
   try {
     await client.query("BEGIN");
-    const selected = await client.query(
-      "SELECT * FROM bookings WHERE booking_id = $1 FOR UPDATE",
-      [String(bookingId)]
-    );
-    const booking = mapRow(selected.rows[0]);
-    if (!booking) {
-      await client.query("ROLLBACK");
-      return null;
-    }
-
-    const cleaning = normalizeCleaningChecklist(booking.cleaning_checklist);
-    const nextCleaning = await mutate(cleaning, booking);
-    const updated = await client.query(
-      "UPDATE bookings SET cleaning_checklist = $2::jsonb, updated_at = NOW() WHERE booking_id = $1 RETURNING *",
-      [String(bookingId), JSON.stringify(normalizeCleaningChecklist(nextCleaning ?? cleaning))]
-    );
+    const result = await operation(client);
     await client.query("COMMIT");
-    return mapRow(updated.rows[0]);
+    return result;
   } catch (err) {
-    await client.query("ROLLBACK").catch(() => {});
+    try {
+      await client.query("ROLLBACK");
+    } catch (rollbackError) {
+      releaseError = rollbackError;
+    }
     throw err;
   } finally {
-    client.release();
+    client.release(releaseError);
   }
+}
+
+export async function mutateCleaningChecklist(bookingId, mutate) {
+  return withTransaction((client) => mutateCleaningChecklistWithClient(client, bookingId, mutate));
 }
 
 export async function addBookingNote(bookingId, note) {
   return mutateCleaningChecklist(bookingId, (cleaning, booking) =>
     appendBookingNote({ ...booking, cleaning_checklist: cleaning }, note)
   );
+}
+
+export async function resolveBookingNoteIdWithClient(client, bookingId, number) {
+  let noteId;
+  const booking = await mutateCleaningChecklistWithClient(client, bookingId, (cleaning, currentBooking) => {
+    const resolved = resolveBookingNoteIdInChecklist({
+      ...currentBooking,
+      cleaning_checklist: cleaning,
+    }, number);
+    noteId = resolved.noteId;
+    return resolved.cleaning;
+  });
+  return booking ? noteId : null;
+}
+
+export async function resolveBookingNoteId(bookingId, number) {
+  return withTransaction((client) => resolveBookingNoteIdWithClient(client, bookingId, number));
+}
+
+export async function editBookingNoteWithClient(client, bookingId, noteId, updates) {
+  return mutateCleaningChecklistWithClient(
+    client,
+    bookingId,
+    (cleaning, booking) => editBookingNoteInChecklist(
+      { ...booking, cleaning_checklist: cleaning },
+      noteId,
+      updates
+    ),
+    { beforeNormalize: (booking) => assertBookingNoteIdUnambiguous(booking, noteId) }
+  );
+}
+
+export async function editBookingNote(bookingId, noteId, updates) {
+  return withTransaction((client) => editBookingNoteWithClient(client, bookingId, noteId, updates));
+}
+
+export async function deleteBookingNoteWithClient(client, bookingId, noteId) {
+  let deletedNote;
+  const booking = await mutateCleaningChecklistWithClient(
+    client,
+    bookingId,
+    (cleaning, currentBooking) => {
+      deletedNote = cleaning.meta?.notes?.find((note) => note?.id === noteId);
+      return deleteBookingNoteInChecklist({ ...currentBooking, cleaning_checklist: cleaning }, noteId);
+    },
+    { beforeNormalize: (currentBooking) => assertBookingNoteIdUnambiguous(currentBooking, noteId) }
+  );
+  return booking ? { booking, deletedNote } : null;
+}
+
+export async function deleteBookingNote(bookingId, noteId) {
+  return withTransaction((client) => deleteBookingNoteWithClient(client, bookingId, noteId));
 }
 
 export async function markReminderSent(bookingId, daysBefore) {

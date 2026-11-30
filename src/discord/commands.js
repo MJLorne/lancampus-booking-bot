@@ -1,11 +1,43 @@
 import { MessageFlags, PermissionsBitField, REST, Routes, SlashCommandBuilder } from "discord.js";
 import { config } from "../config.js";
 import { syncBookingChannel } from "../services/bookingService.js";
-import { noteTypeLabel } from "../services/bookingNotesService.js";
+import { BookingNoteError, noteTypeLabel } from "../services/bookingNotesService.js";
 import { buildFullName } from "../utils/booking.js";
 
-export async function registerSlashCommands(client) {
-  const commands = [
+const NOTE_TYPE_CHOICES = [
+  { name: "Allgemeine Notiz", value: "allgemein" },
+  { name: "Sonderwunsch", value: "sonderwunsch" },
+  { name: "Schaden", value: "schaden" },
+  { name: "Fundsache", value: "fundsache" },
+];
+
+function publicPersistenceError(err, action) {
+  if (err instanceof BookingNoteError || err?.code === "BOOKING_NOTE_NOT_FOUND") {
+    return err.message;
+  }
+  return `Notiz konnte nicht ${action} werden. Bitte versuche es erneut.`;
+}
+
+function neutralizeAuditText(value, maxLength = 500) {
+  return String(value ?? "").replace(/@/g, "@\u200b").slice(0, maxLength);
+}
+
+function deletionAuditMessage({ bookingId, actorId, actorName, note, deletedAt }) {
+  return [
+    "🗑️ Buchungsnotiz gelöscht",
+    `booking=${neutralizeAuditText(bookingId, 120)}`,
+    `actor_id=${neutralizeAuditText(actorId || "unbekannt", 64)}`,
+    `actor_name=${neutralizeAuditText(actorName || "Unbekannt", 100)}`,
+    `note_id=${neutralizeAuditText(note?.id || "unbekannt", 36)}`,
+    `note_number=${neutralizeAuditText(note?.number || "unbekannt", 12)}`,
+    `type=${neutralizeAuditText(note?.type || "allgemein", 24)}`,
+    `deleted_at=${deletedAt}`,
+    `text=${neutralizeAuditText(note?.text || "", 500)}`,
+  ].join(" | ");
+}
+
+export function buildSlashCommandData() {
+  return [
     new SlashCommandBuilder()
       .setName("refresh")
       .setDescription("Aktualisiert Embed + Topic für die aktuelle Buchung")
@@ -21,19 +53,45 @@ export async function registerSlashCommands(client) {
         .setName("typ")
         .setDescription("Art der Notiz")
         .setRequired(true)
-        .addChoices(
-          { name: "Allgemeine Notiz", value: "allgemein" },
-          { name: "Sonderwunsch", value: "sonderwunsch" },
-          { name: "Schaden", value: "schaden" },
-          { name: "Fundsache", value: "fundsache" }
-        ))
+        .addChoices(...NOTE_TYPE_CHOICES))
       .addStringOption((option) => option
         .setName("text")
         .setDescription("Inhalt der Notiz")
         .setRequired(true)
         .setMaxLength(500)),
-  ].map((c) => c.toJSON());
+    new SlashCommandBuilder()
+      .setName("notiz-bearbeiten")
+      .setDescription("Bearbeitet eine Notiz anhand ihrer dauerhaften Nummer")
+      .setDefaultMemberPermissions(PermissionsBitField.Flags.ManageChannels)
+      .addIntegerOption((option) => option
+        .setName("nummer")
+        .setDescription("Dauerhafte Nummer der Notiz aus der Übersicht")
+        .setRequired(true)
+        .setMinValue(1))
+      .addStringOption((option) => option
+        .setName("text")
+        .setDescription("Neuer Inhalt der Notiz")
+        .setRequired(true)
+        .setMaxLength(500))
+      .addStringOption((option) => option
+        .setName("typ")
+        .setDescription("Neue Art der Notiz (optional)")
+        .setRequired(false)
+        .addChoices(...NOTE_TYPE_CHOICES)),
+    new SlashCommandBuilder()
+      .setName("notiz-löschen")
+      .setDescription("Löscht eine Notiz anhand ihrer dauerhaften Nummer")
+      .setDefaultMemberPermissions(PermissionsBitField.Flags.ManageChannels)
+      .addIntegerOption((option) => option
+        .setName("nummer")
+        .setDescription("Dauerhafte Nummer der Notiz aus der Übersicht")
+        .setRequired(true)
+        .setMinValue(1)),
+  ].map((command) => command.toJSON());
+}
 
+export async function registerSlashCommands(client) {
+  const commands = buildSlashCommandData();
   const rest = new REST({ version: "10" }).setToken(client.token);
 
   await rest.put(
@@ -41,7 +99,7 @@ export async function registerSlashCommands(client) {
     { body: commands }
   );
 
-  console.log("✅ Slash commands /refresh, /bookings und /notiz registriert");
+  console.log("✅ Slash commands /refresh, /bookings, /notiz, /notiz-bearbeiten und /notiz-löschen registriert");
 }
 
 export async function handleChatInputCommand(interaction, deps) {
@@ -76,7 +134,7 @@ export async function handleChatInputCommand(interaction, deps) {
     } catch (err) {
       console.error("note persistence failed:", err);
       await interaction.editReply({
-        content: `❌ Notiz konnte nicht gespeichert werden: ${err?.message || "Unbekannter Fehler"}`,
+        content: `❌ ${publicPersistenceError(err, "gespeichert")}`,
       }).catch(() => {});
       return true;
     }
@@ -91,6 +149,114 @@ export async function handleChatInputCommand(interaction, deps) {
         content: `✅ ${noteTypeLabel(type)} wurde gespeichert. ⚠️ Die Übersicht konnte nicht aktualisiert werden; /refresh kann dies nachholen.`,
       }).catch(() => {});
     }
+    return true;
+  }
+
+  if (interaction.commandName === "notiz-bearbeiten") {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const channel = interaction.channel;
+    let number;
+    let updatedBooking;
+
+    try {
+      number = interaction.options.getInteger("nummer", true);
+      const type = interaction.options.getString("typ");
+      const text = interaction.options.getString("text", true);
+      const booking = await store.getBookingByChannelId(channel?.id);
+      if (!booking) {
+        await interaction.editReply({ content: "❌ Für diesen Channel wurde keine Buchung gefunden." });
+        return true;
+      }
+
+      const memberName = interaction.member?.displayName || interaction.user?.username || "Unbekannt";
+      const noteId = await store.resolveBookingNoteId(booking.booking_id, number);
+      if (!noteId) throw new Error("booking missing while resolving note");
+      updatedBooking = await store.editBookingNote(booking.booking_id, noteId, {
+        type,
+        text,
+        updated_by: interaction.user?.id || null,
+        updated_by_name: memberName,
+      });
+      if (!updatedBooking) throw new Error("booking missing while editing note");
+    } catch (err) {
+      console.error("note edit persistence failed:", err);
+      await interaction.editReply({
+        content: `❌ ${publicPersistenceError(err, "bearbeitet")}`,
+      }).catch(() => {});
+      return true;
+    }
+
+    try {
+      const sync = deps.syncBookingChannelFn || syncBookingChannel;
+      await sync({ channel, booking: updatedBooking, client, store, member: interaction.member });
+      await interaction.editReply({ content: `✅ Notiz Nr. ${number} bearbeitet und Übersicht aktualisiert.` });
+    } catch (err) {
+      console.error("note edit overview sync failed:", err);
+      await interaction.editReply({
+        content: `✅ Notiz Nr. ${number} wurde bearbeitet. ⚠️ Die Übersicht konnte nicht aktualisiert werden; /refresh kann dies nachholen.`,
+      }).catch(() => {});
+    }
+    return true;
+  }
+
+  if (interaction.commandName === "notiz-löschen") {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const channel = interaction.channel;
+    let number;
+    let updatedBooking;
+    let deletedNote;
+
+    try {
+      number = interaction.options.getInteger("nummer", true);
+      const booking = await store.getBookingByChannelId(channel?.id);
+      if (!booking) {
+        await interaction.editReply({ content: "❌ Für diesen Channel wurde keine Buchung gefunden." });
+        return true;
+      }
+
+      const noteId = await store.resolveBookingNoteId(booking.booking_id, number);
+      if (!noteId) throw new Error("booking missing while resolving note");
+      const deletion = await store.deleteBookingNote(booking.booking_id, noteId);
+      if (!deletion) throw new Error("booking missing while deleting note");
+      updatedBooking = deletion.booking;
+      deletedNote = deletion.deletedNote;
+    } catch (err) {
+      console.error("note delete persistence failed:", err);
+      await interaction.editReply({
+        content: `❌ ${publicPersistenceError(err, "gelöscht")}`,
+      }).catch(() => {});
+      return true;
+    }
+
+    const warnings = [];
+    const auditLog = deps.audit?.logChecked || deps.audit?.log;
+    if (auditLog) {
+      const actorName = interaction.member?.displayName || interaction.user?.username || "Unbekannt";
+      try {
+        await auditLog.call(deps.audit, deletionAuditMessage({
+          bookingId: updatedBooking.booking_id,
+          actorId: interaction.user?.id,
+          actorName,
+          note: deletedNote,
+          deletedAt: new Date().toISOString(),
+        }));
+      } catch (err) {
+        console.error("note deletion audit failed:", err);
+        warnings.push("Das Audit-Protokoll konnte nicht geschrieben werden.");
+      }
+    }
+
+    try {
+      const sync = deps.syncBookingChannelFn || syncBookingChannel;
+      await sync({ channel, booking: updatedBooking, client, store, member: interaction.member });
+    } catch (err) {
+      console.error("note delete overview sync failed:", err);
+      warnings.push("Die Übersicht konnte nicht aktualisiert werden; /refresh kann dies nachholen.");
+    }
+    const status = warnings.length
+      ? `✅ Notiz Nr. ${number} wurde gelöscht. ⚠️ ${warnings.join(" ")}`
+      : `✅ Notiz Nr. ${number} wurde gelöscht und Übersicht aktualisiert.`;
+    await interaction.editReply({ content: status }).catch(() => {});
     return true;
   }
 

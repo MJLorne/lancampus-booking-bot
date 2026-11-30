@@ -99,7 +99,9 @@ export async function syncOverviewMessage({ channel, booking, client, store, mem
 }
 
 export async function ensureCleaningOverviewPinned({ channel, bookingId, store }) {
-  const booking = await store.getBooking(bookingId);
+  const booking = typeof store.mutateCleaningChecklist === "function"
+    ? await store.mutateCleaningChecklist(bookingId, (cleaning) => cleaning)
+    : await store.getBooking(bookingId);
   const cleaning = normalizeCleaningChecklist(booking?.cleaning_checklist);
   const text = renderCleaningOverviewText(cleaning, booking);
   const components = [cleaningFinishRow(cleaning)];
@@ -107,7 +109,7 @@ export async function ensureCleaningOverviewPinned({ channel, bookingId, store }
   if (booking?.cleaning_overview_message_id) {
     const msg = await channel.messages.fetch(booking.cleaning_overview_message_id).catch(() => null);
     if (msg) {
-      await msg.edit({ content: text, components, allowedMentions: { parse: [] } }).catch(() => {});
+      await msg.edit({ content: text, components, allowedMentions: { parse: [] } });
       const pinsRaw = await channel.messages.fetchPins().catch(() => []);
       const pins = normalizePins(pinsRaw);
       

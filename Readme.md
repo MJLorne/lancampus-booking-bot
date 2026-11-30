@@ -81,6 +81,18 @@ gepinnten LanCampus-Übersicht. Sie werden innerhalb der bestehenden
 Reinigungsdaten gespeichert, sodass keine zusätzliche Datenbankmigration
 erforderlich ist. Alte Buchungen ohne Notizfeld bleiben unverändert nutzbar.
 
+Mit `/notiz-bearbeiten nummer:<Nr.> text:<Text>` und
+`/notiz-löschen nummer:<Nr.>` können berechtigte Mitglieder Einträge anhand
+der in der Übersicht angezeigten, dauerhaft gespeicherten Nummer verwalten.
+Nummern werden nie neu vergeben; nach Löschungen bleiben daher Lücken bestehen.
+Beim ersten gesperrten Zugriff werden alte Notizen atomar auf eindeutige UUIDs
+und dauerhafte Nummern migriert. Dadurch verweist auch eine ältere Übersicht
+nach dem Löschen einer anderen Notiz weiterhin auf dasselbe Ziel.
+Löschungen werden mit Buchung, ausführender Person, Notiz-ID, Typ, Text und
+Zeitpunkt im Audit-Channel protokolliert. Schlägt Audit- oder Discord-Sync nach
+dem Speichern fehl, bleibt die Löschung bestehen und der Command zeigt eine
+Warnung mit dem Hinweis auf `/refresh`.
+
 ------------------------------------------------------------------------
 
 # Reinigungssystem
@@ -145,11 +157,13 @@ nachgeholt, solange die Anreise noch in der Zukunft liegt.
 
 # Slash Commands
 
-| Command    | Berechtigung       | Funktion                                  |
-|------------|--------------------|-------------------------------------------|
-| `/refresh` | Manage Channels    | Embed, Topic und Reinigungsübersicht aktualisieren |
-| `/bookings` | Manage Channels   | Aktive LanCampus-Buchungen anzeigen |
-| `/notiz`   | Buchungskanal      | Notiz, Sonderwunsch, Schaden oder Fundsache hinterlegen |
+| Command             | Berechtigung       | Funktion                                  |
+|---------------------|--------------------|-------------------------------------------|
+| `/refresh`          | Manage Channels    | Embed, Topic und Reinigungsübersicht aktualisieren |
+| `/bookings`         | Manage Channels    | Aktive LanCampus-Buchungen anzeigen |
+| `/notiz`            | Buchungskanal      | Notiz, Sonderwunsch, Schaden oder Fundsache hinterlegen |
+| `/notiz-bearbeiten` | Manage Channels    | Notiz über ihre dauerhafte Nummer bearbeiten |
+| `/notiz-löschen`    | Manage Channels    | Notiz über ihre dauerhafte Nummer löschen und auditieren |
 
 ------------------------------------------------------------------------
 
