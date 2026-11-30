@@ -107,7 +107,7 @@ export async function ensureCleaningOverviewPinned({ channel, bookingId, store }
   if (booking?.cleaning_overview_message_id) {
     const msg = await channel.messages.fetch(booking.cleaning_overview_message_id).catch(() => null);
     if (msg) {
-      await msg.edit({ content: text, components, allowedMentions: { parse: [] } }).catch(() => {});
+      await msg.edit({ content: text, components, allowedMentions: { parse: [] } });
       const pinsRaw = await channel.messages.fetchPins().catch(() => []);
       const pins = normalizePins(pinsRaw);
       

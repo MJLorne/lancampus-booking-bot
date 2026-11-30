@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { syncBookingChannel } from "../src/services/bookingService.js";
+import { ensureCleaningOverviewPinned, syncBookingChannel } from "../src/services/bookingService.js";
 
 function deferred() {
   let resolve;
@@ -150,4 +150,30 @@ test("duration telemetry failure does not mask a sync error", async () => {
   } finally {
     console.info = originalInfo;
   }
+});
+
+test("cleaning overview edit failure is observable to management commands", async () => {
+  const editError = new Error("Discord edit failed");
+  const message = {
+    id: "cleaning-message-1",
+    edit: async () => { throw editError; },
+  };
+  const channel = {
+    messages: {
+      fetch: async () => message,
+      fetchPins: async () => [message],
+    },
+  };
+  const store = {
+    getBooking: async () => ({
+      booking_id: "booking-1",
+      cleaning_overview_message_id: message.id,
+      cleaning_checklist: {},
+    }),
+  };
+
+  await assert.rejects(
+    ensureCleaningOverviewPinned({ channel, bookingId: "booking-1", store }),
+    editError
+  );
 });

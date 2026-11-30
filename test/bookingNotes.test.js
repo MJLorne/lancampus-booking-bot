@@ -11,6 +11,7 @@ import {
   appendBookingNote,
   deleteBookingNote,
   editBookingNote,
+  resolveBookingNoteId,
 } from "../src/services/bookingNotesService.js";
 
 test("renders one LanCampus overview for assignee, notes, and cleaning", () => {
@@ -90,7 +91,7 @@ test("hydrates a legacy empty checklist before adding a note", () => {
   assert.ok(Object.keys(cleaning.areas.gaming.tasks).length > 0);
 });
 
-test("edits a numbered legacy note while preserving creation and unrelated checklist data", () => {
+test("edits a stable-id note while preserving creation and unrelated checklist data", () => {
   const booking = {
     booking_id: "legacy",
     cleaning_checklist: {
@@ -100,6 +101,7 @@ test("edits a numbered legacy note while preserving creation and unrelated check
         custom: "keep-me",
         notes: [
           {
+            id: "note-1",
             type: "sonderwunsch",
             text: "Alter Text",
             created_by: "creator-1",
@@ -119,7 +121,7 @@ test("edits a numbered legacy note while preserving creation and unrelated check
     },
   };
 
-  const cleaning = editBookingNote(booking, 1, {
+  const cleaning = editBookingNote(booking, "note-1", {
     text: "  Neuer Text  ",
     updated_by: "editor-1",
     updated_by_name: "Bearbeiter",
@@ -140,45 +142,44 @@ test("edits a numbered legacy note while preserving creation and unrelated check
   assert.equal(cleaning.areas.gaming.tasks.plaetze.done, true);
 });
 
-test("deletes exactly the selected numbered note and preserves legacy notes without ids", () => {
+test("deletes exactly the selected stable note id", () => {
   const booking = {
     cleaning_checklist: {
       meta: {
         notes: [
-          { type: "allgemein", text: "Erste" },
+          { id: "note-1", type: "allgemein", text: "Erste" },
           { id: "note-2", type: "schaden", text: "Zweite" },
-          { type: "fundsache", text: "Dritte" },
+          { id: "note-3", type: "fundsache", text: "Dritte" },
         ],
       },
       custom_root: "keep-me",
     },
   };
 
-  const cleaning = deleteBookingNote(booking, 2);
+  const cleaning = deleteBookingNote(booking, "note-2");
 
   assert.deepEqual(cleaning.meta.notes, [
-    { type: "allgemein", text: "Erste" },
-    { type: "fundsache", text: "Dritte" },
+    { id: "note-1", type: "allgemein", text: "Erste" },
+    { id: "note-3", type: "fundsache", text: "Dritte" },
   ]);
   assert.equal(cleaning.custom_root, "keep-me");
 });
 
-test("validates note numbers, edit text, and optional note types strictly", () => {
+test("resolves note numbers and validates stable-id mutations strictly", () => {
   const booking = {
     cleaning_checklist: {
-      meta: { notes: [{ type: "allgemein", text: "Alt" }] },
+      meta: { notes: [{ id: "note-1", type: "allgemein", text: "Alt" }] },
     },
   };
 
-  assert.throws(() => editBookingNote(booking, 0, { text: "Neu" }), /positive ganze Zahl/);
-  assert.throws(() => editBookingNote(booking, 1.5, { text: "Neu" }), /positive ganze Zahl/);
-  assert.throws(() => editBookingNote(booking, 2, { text: "Neu" }), /Notiz Nr\. 2 wurde nicht gefunden/);
-  assert.throws(() => editBookingNote(booking, 1, { text: "   " }), /darf nicht leer sein/);
-  assert.throws(() => editBookingNote(booking, 1, { text: "Neu", type: "falsch" }), /Ungültiger Notiztyp/);
-  assert.throws(() => deleteBookingNote(booking, -1), /positive ganze Zahl/);
-  assert.throws(() => deleteBookingNote(booking, 2), /Notiz Nr\. 2 wurde nicht gefunden/);
+  assert.throws(() => resolveBookingNoteId(booking, 0), /positive ganze Zahl/);
+  assert.throws(() => resolveBookingNoteId(booking, 1.5), /positive ganze Zahl/);
+  assert.throws(() => resolveBookingNoteId(booking, 2), /Notiz Nr\. 2 wurde nicht gefunden/);
+  assert.throws(() => editBookingNote(booking, "note-1", { text: "   " }), /darf nicht leer sein/);
+  assert.throws(() => editBookingNote(booking, "note-1", { text: "Neu", type: "falsch" }), /Ungültiger Notiztyp/);
+  assert.throws(() => deleteBookingNote(booking, "missing"), /existiert nicht mehr/);
 
-  const cleaning = editBookingNote(booking, 1, {
+  const cleaning = editBookingNote(booking, "note-1", {
     text: `  ${"x".repeat(600)}  `,
     type: "fundsache",
   });

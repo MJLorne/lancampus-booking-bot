@@ -4,21 +4,57 @@ import { normalizeCleaningChecklist } from "./cleaningService.js";
 
 const ALLOWED_NOTE_TYPES = new Set(["allgemein", "sonderwunsch", "schaden", "fundsache"]);
 
+export class BookingNoteError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = "BookingNoteError";
+    this.code = code;
+  }
+}
+
 function requireNoteIndex(notes, number) {
   if (!Number.isInteger(number) || number <= 0) {
-    throw new Error("Die Notiznummer muss eine positive ganze Zahl sein.");
+    throw new BookingNoteError(
+      "INVALID_BOOKING_NOTE_NUMBER",
+      "Die Notiznummer muss eine positive ganze Zahl sein."
+    );
   }
   const index = number - 1;
   if (index >= notes.length) {
-    throw new Error(`Notiz Nr. ${number} wurde nicht gefunden.`);
+    throw new BookingNoteError("BOOKING_NOTE_NOT_FOUND", `Notiz Nr. ${number} wurde nicht gefunden.`);
+  }
+  return index;
+}
+
+function requireNoteIdIndex(notes, noteId) {
+  const index = notes.findIndex((note) => note?.id === noteId);
+  if (index < 0) {
+    throw new BookingNoteError(
+      "BOOKING_NOTE_NOT_FOUND",
+      "Die ausgewählte Notiz existiert nicht mehr. Bitte aktualisiere die Übersicht und versuche es erneut."
+    );
   }
   return index;
 }
 
 function normalizeNoteText(value) {
   const text = String(value || "").trim().slice(0, 500);
-  if (!text) throw new Error("Die Notiz darf nicht leer sein.");
+  if (!text) throw new BookingNoteError("INVALID_BOOKING_NOTE_TEXT", "Die Notiz darf nicht leer sein.");
   return text;
+}
+
+export function assignMissingBookingNoteIds(booking, { id = randomUUID } = {}) {
+  const cleaning = normalizeCleaningChecklist(booking?.cleaning_checklist);
+  cleaning.meta ??= {};
+  const notes = Array.isArray(cleaning.meta.notes) ? cleaning.meta.notes : [];
+  cleaning.meta.notes = notes.map((note) => note?.id ? note : { ...(note || {}), id: id() });
+  return cleaning;
+}
+
+export function resolveBookingNoteId(booking, number, options) {
+  const cleaning = assignMissingBookingNoteIds(booking, options);
+  const noteId = cleaning.meta.notes[requireNoteIndex(cleaning.meta.notes, number)].id;
+  return { cleaning, noteId };
 }
 
 export function appendBookingNote(booking, note, { now = () => new Date(), id = randomUUID } = {}) {
@@ -43,15 +79,15 @@ export function appendBookingNote(booking, note, { now = () => new Date(), id = 
   return cleaning;
 }
 
-export function editBookingNote(booking, number, updates, { now = () => new Date() } = {}) {
+export function editBookingNote(booking, noteId, updates, { now = () => new Date() } = {}) {
   const cleaning = normalizeCleaningChecklist(booking?.cleaning_checklist);
   cleaning.meta ??= {};
   const notes = Array.isArray(cleaning.meta.notes) ? cleaning.meta.notes : [];
-  const index = requireNoteIndex(notes, number);
+  const index = requireNoteIdIndex(notes, noteId);
   const existing = notes[index] && typeof notes[index] === "object" ? notes[index] : {};
   const hasTypeUpdate = updates?.type !== undefined && updates?.type !== null;
   if (hasTypeUpdate && !ALLOWED_NOTE_TYPES.has(updates.type)) {
-    throw new Error("Ungültiger Notiztyp.");
+    throw new BookingNoteError("INVALID_BOOKING_NOTE_TYPE", "Ungültiger Notiztyp.");
   }
 
   cleaning.meta.notes = notes.map((note, noteIndex) => noteIndex === index ? {
@@ -66,11 +102,11 @@ export function editBookingNote(booking, number, updates, { now = () => new Date
   return cleaning;
 }
 
-export function deleteBookingNote(booking, number) {
+export function deleteBookingNote(booking, noteId) {
   const cleaning = normalizeCleaningChecklist(booking?.cleaning_checklist);
   cleaning.meta ??= {};
   const notes = Array.isArray(cleaning.meta.notes) ? cleaning.meta.notes : [];
-  const index = requireNoteIndex(notes, number);
+  const index = requireNoteIdIndex(notes, noteId);
   cleaning.meta.notes = notes.filter((_, noteIndex) => noteIndex !== index);
   return cleaning;
 }

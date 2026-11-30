@@ -1,7 +1,7 @@
 import { MessageFlags, PermissionsBitField, REST, Routes, SlashCommandBuilder } from "discord.js";
 import { config } from "../config.js";
 import { syncBookingChannel } from "../services/bookingService.js";
-import { noteTypeLabel } from "../services/bookingNotesService.js";
+import { BookingNoteError, noteTypeLabel } from "../services/bookingNotesService.js";
 import { buildFullName } from "../utils/booking.js";
 
 const NOTE_TYPE_CHOICES = [
@@ -10,6 +10,30 @@ const NOTE_TYPE_CHOICES = [
   { name: "Schaden", value: "schaden" },
   { name: "Fundsache", value: "fundsache" },
 ];
+
+function publicPersistenceError(err, action) {
+  if (err instanceof BookingNoteError || err?.code === "BOOKING_NOTE_NOT_FOUND") {
+    return err.message;
+  }
+  return `Notiz konnte nicht ${action} werden. Bitte versuche es erneut.`;
+}
+
+function neutralizeAuditText(value) {
+  return String(value ?? "").replace(/@/g, "@\u200b").slice(0, 500);
+}
+
+function deletionAuditMessage({ bookingId, actorId, actorName, note, deletedAt }) {
+  return [
+    "🗑️ Buchungsnotiz gelöscht",
+    `booking=${neutralizeAuditText(bookingId)}`,
+    `actor_id=${neutralizeAuditText(actorId || "unbekannt")}`,
+    `actor_name=${neutralizeAuditText(actorName || "Unbekannt")}`,
+    `note_id=${neutralizeAuditText(note?.id || "unbekannt")}`,
+    `type=${neutralizeAuditText(note?.type || "allgemein")}`,
+    `text=${neutralizeAuditText(note?.text || "")}`,
+    `deleted_at=${deletedAt}`,
+  ].join(" | ");
+}
 
 export function buildSlashCommandData() {
   return [
@@ -109,7 +133,7 @@ export async function handleChatInputCommand(interaction, deps) {
     } catch (err) {
       console.error("note persistence failed:", err);
       await interaction.editReply({
-        content: `❌ Notiz konnte nicht gespeichert werden: ${err?.message || "Unbekannter Fehler"}`,
+        content: `❌ ${publicPersistenceError(err, "gespeichert")}`,
       }).catch(() => {});
       return true;
     }
@@ -130,10 +154,13 @@ export async function handleChatInputCommand(interaction, deps) {
   if (interaction.commandName === "notiz-bearbeiten") {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const channel = interaction.channel;
-    const number = interaction.options.getInteger("nummer", true);
+    let number;
     let updatedBooking;
 
     try {
+      number = interaction.options.getInteger("nummer", true);
+      const type = interaction.options.getString("typ");
+      const text = interaction.options.getString("text", true);
       const booking = await store.getBookingByChannelId(channel?.id);
       if (!booking) {
         await interaction.editReply({ content: "❌ Für diesen Channel wurde keine Buchung gefunden." });
@@ -141,20 +168,19 @@ export async function handleChatInputCommand(interaction, deps) {
       }
 
       const memberName = interaction.member?.displayName || interaction.user?.username || "Unbekannt";
-      updatedBooking = await store.editBookingNote(booking.booking_id, number, {
-        type: interaction.options.getString("typ"),
-        text: interaction.options.getString("text", true),
+      const noteId = await store.resolveBookingNoteId(booking.booking_id, number);
+      if (!noteId) throw new Error("booking missing while resolving note");
+      updatedBooking = await store.editBookingNote(booking.booking_id, noteId, {
+        type,
+        text,
         updated_by: interaction.user?.id || null,
         updated_by_name: memberName,
       });
-      if (!updatedBooking) throw new Error("Buchung wurde beim Speichern nicht gefunden.");
+      if (!updatedBooking) throw new Error("booking missing while editing note");
     } catch (err) {
       console.error("note edit persistence failed:", err);
-      const message = err?.message || "Unbekannter Fehler";
       await interaction.editReply({
-        content: message.includes("wurde nicht gefunden")
-          ? `❌ ${message}`
-          : `❌ Notiz konnte nicht bearbeitet werden: ${message}`,
+        content: `❌ ${publicPersistenceError(err, "bearbeitet")}`,
       }).catch(() => {});
       return true;
     }
@@ -175,39 +201,61 @@ export async function handleChatInputCommand(interaction, deps) {
   if (interaction.commandName === "notiz-löschen") {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const channel = interaction.channel;
-    const number = interaction.options.getInteger("nummer", true);
+    let number;
     let updatedBooking;
+    let deletedNote;
 
     try {
+      number = interaction.options.getInteger("nummer", true);
       const booking = await store.getBookingByChannelId(channel?.id);
       if (!booking) {
         await interaction.editReply({ content: "❌ Für diesen Channel wurde keine Buchung gefunden." });
         return true;
       }
 
-      updatedBooking = await store.deleteBookingNote(booking.booking_id, number);
-      if (!updatedBooking) throw new Error("Buchung wurde beim Speichern nicht gefunden.");
+      const noteId = await store.resolveBookingNoteId(booking.booking_id, number);
+      if (!noteId) throw new Error("booking missing while resolving note");
+      const deletion = await store.deleteBookingNote(booking.booking_id, noteId);
+      if (!deletion) throw new Error("booking missing while deleting note");
+      updatedBooking = deletion.booking;
+      deletedNote = deletion.deletedNote;
     } catch (err) {
       console.error("note delete persistence failed:", err);
-      const message = err?.message || "Unbekannter Fehler";
       await interaction.editReply({
-        content: message.includes("wurde nicht gefunden")
-          ? `❌ ${message}`
-          : `❌ Notiz konnte nicht gelöscht werden: ${message}`,
+        content: `❌ ${publicPersistenceError(err, "gelöscht")}`,
       }).catch(() => {});
       return true;
+    }
+
+    const warnings = [];
+    const auditLog = deps.audit?.logChecked || deps.audit?.log;
+    if (auditLog) {
+      const actorName = interaction.member?.displayName || interaction.user?.username || "Unbekannt";
+      try {
+        await auditLog.call(deps.audit, deletionAuditMessage({
+          bookingId: updatedBooking.booking_id,
+          actorId: interaction.user?.id,
+          actorName,
+          note: deletedNote,
+          deletedAt: new Date().toISOString(),
+        }));
+      } catch (err) {
+        console.error("note deletion audit failed:", err);
+        warnings.push("Das Audit-Protokoll konnte nicht geschrieben werden.");
+      }
     }
 
     try {
       const sync = deps.syncBookingChannelFn || syncBookingChannel;
       await sync({ channel, booking: updatedBooking, client, store, member: interaction.member });
-      await interaction.editReply({ content: `✅ Notiz Nr. ${number} gelöscht und Übersicht aktualisiert.` });
     } catch (err) {
       console.error("note delete overview sync failed:", err);
-      await interaction.editReply({
-        content: `✅ Notiz Nr. ${number} wurde gelöscht. ⚠️ Die Übersicht konnte nicht aktualisiert werden; /refresh kann dies nachholen.`,
-      }).catch(() => {});
+      warnings.push("Die Übersicht konnte nicht aktualisiert werden; /refresh kann dies nachholen.");
     }
+    const status = warnings.length
+      ? `✅ Notiz Nr. ${number} wurde gelöscht. ⚠️ ${warnings.join(" ")}`
+      : `✅ Notiz Nr. ${number} wurde gelöscht und Übersicht aktualisiert.`;
+    await interaction.editReply({ content: status }).catch(() => {});
     return true;
   }
 

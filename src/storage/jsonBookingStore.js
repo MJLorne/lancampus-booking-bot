@@ -4,6 +4,7 @@ import {
   appendBookingNote,
   deleteBookingNote as deleteBookingNoteInChecklist,
   editBookingNote as editBookingNoteInChecklist,
+  resolveBookingNoteId as resolveBookingNoteIdInChecklist,
 } from "../services/bookingNotesService.js";
 import { normalizeCleaningChecklist } from "../services/cleaningService.js";
 
@@ -113,16 +114,32 @@ export async function addBookingNote(bookingId, note) {
   );
 }
 
-export async function editBookingNote(bookingId, number, updates) {
+export async function resolveBookingNoteId(bookingId, number) {
+  let noteId;
+  const booking = await mutateCleaningChecklist(bookingId, (cleaning, currentBooking) => {
+    const resolved = resolveBookingNoteIdInChecklist({
+      ...currentBooking,
+      cleaning_checklist: cleaning,
+    }, number);
+    noteId = resolved.noteId;
+    return resolved.cleaning;
+  });
+  return booking ? noteId : null;
+}
+
+export async function editBookingNote(bookingId, noteId, updates) {
   return mutateCleaningChecklist(bookingId, (cleaning, booking) =>
-    editBookingNoteInChecklist({ ...booking, cleaning_checklist: cleaning }, number, updates)
+    editBookingNoteInChecklist({ ...booking, cleaning_checklist: cleaning }, noteId, updates)
   );
 }
 
-export async function deleteBookingNote(bookingId, number) {
-  return mutateCleaningChecklist(bookingId, (cleaning, booking) =>
-    deleteBookingNoteInChecklist({ ...booking, cleaning_checklist: cleaning }, number)
-  );
+export async function deleteBookingNote(bookingId, noteId) {
+  let deletedNote;
+  const booking = await mutateCleaningChecklist(bookingId, (cleaning, currentBooking) => {
+    deletedNote = cleaning.meta?.notes?.find((note) => note?.id === noteId);
+    return deleteBookingNoteInChecklist({ ...currentBooking, cleaning_checklist: cleaning }, noteId);
+  });
+  return booking ? { booking, deletedNote } : null;
 }
 
 export async function markReminderSent(bookingId, daysBefore) {
