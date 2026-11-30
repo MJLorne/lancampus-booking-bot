@@ -6,22 +6,24 @@ import {
   deleteBookingNoteWithClient,
   editBookingNoteWithClient,
   resolveBookingNoteIdWithClient,
+  withTransaction,
 } from "../src/storage/postgresBookingStore.js";
 
-function createClient(initialNotes) {
-  let notes = structuredClone(initialNotes);
+function createClient(initialNotes, meta = {}) {
+  let cleaning = { meta: { ...structuredClone(meta), notes: structuredClone(initialNotes) } };
   const queries = [];
   return {
     queries,
-    get notes() { return notes; },
+    get notes() { return cleaning.meta.notes; },
+    get cleaning() { return cleaning; },
     async query(sql, values = []) {
       queries.push({ sql, values });
       if (sql.startsWith("SELECT * FROM bookings")) {
-        return { rows: [{ booking_id: "booking-1", cleaning_checklist: { meta: { notes } } }] };
+        return { rows: [{ booking_id: "booking-1", cleaning_checklist: cleaning }] };
       }
       if (sql.startsWith("UPDATE bookings SET cleaning_checklist")) {
-        notes = JSON.parse(values[1]).meta.notes;
-        return { rows: [{ booking_id: "booking-1", cleaning_checklist: JSON.parse(values[1]) }] };
+        cleaning = JSON.parse(values[1]);
+        return { rows: [{ booking_id: "booking-1", cleaning_checklist: cleaning }] };
       }
       throw new Error(`Unexpected query: ${sql}`);
     },
@@ -48,6 +50,93 @@ test("PostgreSQL resolver locks the row, persists legacy ids, and edits the boun
     (err) => err?.code === "BOOKING_NOTE_NOT_FOUND"
   );
   assert.deepEqual(client.notes, []);
+});
+
+test("PostgreSQL migration repairs duplicate identities and stale numbers under row lock", async () => {
+  const duplicate = "00000000-0000-4000-8000-000000000301";
+  const client = createClient([
+    { id: duplicate, number: 7, text: "Erste" },
+    { id: duplicate, number: 7, text: "Zweite" },
+    { id: "kaputt", number: 0, text: "Dritte" },
+  ], { next_note_number: 1 });
+
+  const targetId = await resolveBookingNoteIdWithClient(client, "booking-1", 8);
+  assert.match(client.queries[0].sql, /FOR UPDATE/);
+  assert.equal(targetId, client.notes[1].id);
+  assert.deepEqual(client.notes.map((note) => note.number), [7, 8, 9]);
+  assert.equal(client.cleaning.meta.next_note_number, 10);
+  assert.equal(new Set(client.notes.map((note) => note.id)).size, 3);
+
+  const firstId = client.notes[0].id;
+  await deleteBookingNoteWithClient(client, "booking-1", firstId);
+  assert.equal(await resolveBookingNoteIdWithClient(client, "booking-1", 8), targetId);
+  await assert.rejects(
+    resolveBookingNoteIdWithClient(client, "booking-1", 7),
+    (err) => err?.code === "BOOKING_NOTE_NOT_FOUND"
+  );
+});
+
+test("PostgreSQL transaction commits and releases a healthy client normally", async () => {
+  const events = [];
+  const client = {
+    query: async (sql) => events.push(sql),
+    release: (error) => events.push(error ? ["release", error] : "release"),
+  };
+
+  const result = await withTransaction(async () => {
+    events.push("operation");
+    return "ok";
+  }, { connect: async () => client });
+
+  assert.equal(result, "ok");
+  assert.deepEqual(events, ["BEGIN", "operation", "COMMIT", "release"]);
+});
+
+test("PostgreSQL transaction rolls back and normally releases after an operation failure", async () => {
+  const events = [];
+  const operationError = new Error("operation failed");
+  const client = {
+    query: async (sql) => events.push(sql),
+    release: (error) => events.push(error ? ["release", error] : "release"),
+  };
+
+  await assert.rejects(
+    withTransaction(async () => {
+      events.push("operation");
+      throw operationError;
+    }, { connect: async () => client }),
+    operationError
+  );
+  assert.deepEqual(events, ["BEGIN", "operation", "ROLLBACK", "release"]);
+});
+
+test("PostgreSQL transaction destroys a client when rollback fails", async () => {
+  const events = [];
+  const operationError = new Error("operation failed");
+  const rollbackError = new Error("rollback failed");
+  const client = {
+    async query(sql) {
+      events.push(sql);
+      if (sql === "ROLLBACK") throw rollbackError;
+    },
+    release(error) {
+      events.push(["release", error]);
+    },
+  };
+
+  await assert.rejects(
+    withTransaction(async () => {
+      events.push("operation");
+      throw operationError;
+    }, { connect: async () => client }),
+    operationError
+  );
+  assert.deepEqual(events, [
+    "BEGIN",
+    "operation",
+    "ROLLBACK",
+    ["release", rollbackError],
+  ]);
 });
 
 test.after(async () => {

@@ -99,7 +99,9 @@ export async function syncOverviewMessage({ channel, booking, client, store, mem
 }
 
 export async function ensureCleaningOverviewPinned({ channel, bookingId, store }) {
-  const booking = await store.getBooking(bookingId);
+  const booking = typeof store.mutateCleaningChecklist === "function"
+    ? await store.mutateCleaningChecklist(bookingId, (cleaning) => cleaning)
+    : await store.getBooking(bookingId);
   const cleaning = normalizeCleaningChecklist(booking?.cleaning_checklist);
   const text = renderCleaningOverviewText(cleaning, booking);
   const components = [cleaningFinishRow(cleaning)];

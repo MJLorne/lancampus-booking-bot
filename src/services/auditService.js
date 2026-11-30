@@ -11,7 +11,13 @@ export function createAuditService({ client, config }) {
       return;
     }
     const ts = Math.floor(Date.now() / 1000);
-    await channel.send(`<t:${ts}:f> ${message}`);
+    const prefix = `<t:${ts}:f> `;
+    const rawMessage = String(message ?? "");
+    const completeMessage = `${prefix}${rawMessage}`;
+    const boundedMessage = completeMessage.length <= 2000
+      ? completeMessage
+      : `${completeMessage.slice(0, 1999)}…`;
+    await channel.send(boundedMessage);
   }
 
   return {

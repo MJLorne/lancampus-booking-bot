@@ -4,9 +4,9 @@ import {
   appendBookingNote,
   deleteBookingNote as deleteBookingNoteInChecklist,
   editBookingNote as editBookingNoteInChecklist,
+  normalizeBookingNoteIdentities,
   resolveBookingNoteId as resolveBookingNoteIdInChecklist,
 } from "../services/bookingNotesService.js";
-import { normalizeCleaningChecklist } from "../services/cleaningService.js";
 
 const { Pool } = pg;
 
@@ -261,27 +261,35 @@ async function mutateCleaningChecklistWithClient(client, bookingId, mutate) {
   const booking = mapRow(selected.rows[0]);
   if (!booking) return null;
 
-  const cleaning = normalizeCleaningChecklist(booking.cleaning_checklist);
+  const cleaning = normalizeBookingNoteIdentities(booking);
   const nextCleaning = await mutate(cleaning, booking);
   const updated = await client.query(
     "UPDATE bookings SET cleaning_checklist = $2::jsonb, updated_at = NOW() WHERE booking_id = $1 RETURNING *",
-    [String(bookingId), JSON.stringify(normalizeCleaningChecklist(nextCleaning ?? cleaning))]
+    [String(bookingId), JSON.stringify(normalizeBookingNoteIdentities({
+      ...booking,
+      cleaning_checklist: nextCleaning ?? cleaning,
+    }))]
   );
   return mapRow(updated.rows[0]);
 }
 
-async function withTransaction(operation) {
-  const client = await pool.connect();
+export async function withTransaction(operation, { connect = () => pool.connect() } = {}) {
+  const client = await connect();
+  let releaseError;
   try {
     await client.query("BEGIN");
     const result = await operation(client);
     await client.query("COMMIT");
     return result;
   } catch (err) {
-    await client.query("ROLLBACK").catch(() => {});
+    try {
+      await client.query("ROLLBACK");
+    } catch (rollbackError) {
+      releaseError = rollbackError;
+    }
     throw err;
   } finally {
-    client.release();
+    client.release(releaseError);
   }
 }
 

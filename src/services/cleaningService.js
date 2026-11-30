@@ -144,8 +144,10 @@ function renderBookingNotes(cleaning) {
 
   const visibleNotes = notes.slice(-5);
   const hiddenCount = notes.length - visibleNotes.length;
-  const lines = visibleNotes.map((note, index) => {
-    const number = hiddenCount + index + 1;
+  const lines = visibleNotes.map((note) => {
+    const number = Number.isSafeInteger(note?.number) && note.number > 0
+      ? note.number
+      : "?";
     const label = labels[note?.type] || labels.allgemein;
     const rawText = escapeDiscordMentions(note?.text);
     const text = rawText.length > 180 ? `${rawText.slice(0, 177)}…` : rawText || "—";

@@ -23,7 +23,7 @@ test("registers note edit and delete guild commands with management permissions"
   assert.deepEqual(edit.options.map((option) => option.name), ["nummer", "text", "typ"]);
   const numberOption = optionByName(edit, "nummer");
   assert.equal(numberOption.type, ApplicationCommandOptionType.Integer);
-  assert.equal(numberOption.description, "Nummer der Notiz aus der Übersicht");
+  assert.equal(numberOption.description, "Dauerhafte Nummer der Notiz aus der Übersicht");
   assert.equal(numberOption.required, true);
   assert.equal(numberOption.min_value, 1);
   assert.equal(optionByName(edit, "text").required, true);

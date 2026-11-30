@@ -18,20 +18,21 @@ function publicPersistenceError(err, action) {
   return `Notiz konnte nicht ${action} werden. Bitte versuche es erneut.`;
 }
 
-function neutralizeAuditText(value) {
-  return String(value ?? "").replace(/@/g, "@\u200b").slice(0, 500);
+function neutralizeAuditText(value, maxLength = 500) {
+  return String(value ?? "").replace(/@/g, "@\u200b").slice(0, maxLength);
 }
 
 function deletionAuditMessage({ bookingId, actorId, actorName, note, deletedAt }) {
   return [
     "🗑️ Buchungsnotiz gelöscht",
-    `booking=${neutralizeAuditText(bookingId)}`,
-    `actor_id=${neutralizeAuditText(actorId || "unbekannt")}`,
-    `actor_name=${neutralizeAuditText(actorName || "Unbekannt")}`,
-    `note_id=${neutralizeAuditText(note?.id || "unbekannt")}`,
-    `type=${neutralizeAuditText(note?.type || "allgemein")}`,
-    `text=${neutralizeAuditText(note?.text || "")}`,
+    `booking=${neutralizeAuditText(bookingId, 120)}`,
+    `actor_id=${neutralizeAuditText(actorId || "unbekannt", 64)}`,
+    `actor_name=${neutralizeAuditText(actorName || "Unbekannt", 100)}`,
+    `note_id=${neutralizeAuditText(note?.id || "unbekannt", 36)}`,
+    `note_number=${neutralizeAuditText(note?.number || "unbekannt", 12)}`,
+    `type=${neutralizeAuditText(note?.type || "allgemein", 24)}`,
     `deleted_at=${deletedAt}`,
+    `text=${neutralizeAuditText(note?.text || "", 500)}`,
   ].join(" | ");
 }
 
@@ -60,11 +61,11 @@ export function buildSlashCommandData() {
         .setMaxLength(500)),
     new SlashCommandBuilder()
       .setName("notiz-bearbeiten")
-      .setDescription("Bearbeitet eine nummerierte Notiz aus der LanCampus-Übersicht")
+      .setDescription("Bearbeitet eine Notiz anhand ihrer dauerhaften Nummer")
       .setDefaultMemberPermissions(PermissionsBitField.Flags.ManageChannels)
       .addIntegerOption((option) => option
         .setName("nummer")
-        .setDescription("Nummer der Notiz aus der Übersicht")
+        .setDescription("Dauerhafte Nummer der Notiz aus der Übersicht")
         .setRequired(true)
         .setMinValue(1))
       .addStringOption((option) => option
@@ -79,11 +80,11 @@ export function buildSlashCommandData() {
         .addChoices(...NOTE_TYPE_CHOICES)),
     new SlashCommandBuilder()
       .setName("notiz-löschen")
-      .setDescription("Löscht eine nummerierte Notiz aus der LanCampus-Übersicht")
+      .setDescription("Löscht eine Notiz anhand ihrer dauerhaften Nummer")
       .setDefaultMemberPermissions(PermissionsBitField.Flags.ManageChannels)
       .addIntegerOption((option) => option
         .setName("nummer")
-        .setDescription("Nummer der Notiz aus der Übersicht")
+        .setDescription("Dauerhafte Nummer der Notiz aus der Übersicht")
         .setRequired(true)
         .setMinValue(1)),
   ].map((command) => command.toJSON());

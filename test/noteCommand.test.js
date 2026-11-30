@@ -217,7 +217,12 @@ test("/notiz-bearbeiten binds the selected number to an id before editing", asyn
 test("/notiz-löschen deletes by bound id and writes a recovery audit record", async () => {
   const booking = { booking_id: "booking-1", cleaning_checklist: {} };
   const updatedBooking = { ...booking, cleaning_checklist: { meta: { notes: [] } } };
-  const deletedNote = { id: "note-3", type: "schaden", text: "Kabel defekt" };
+  const deletedNote = {
+    id: "note-3",
+    number: 3,
+    type: "schaden",
+    text: `Kabel defekt ${"x".repeat(500)}`,
+  };
   const calls = [];
   const { interaction, events } = createNoteManagementInteraction("notiz-löschen", { number: 3 });
 
@@ -254,8 +259,10 @@ test("/notiz-löschen deletes by bound id and writes a recovery audit record", a
   assert.match(calls[2].message, /user-1/);
   assert.match(calls[2].message, /Lukas/);
   assert.match(calls[2].message, /note-3/);
+  assert.match(calls[2].message, /note_number=3/);
   assert.match(calls[2].message, /schaden/);
   assert.match(calls[2].message, /Kabel defekt/);
+  assert.ok(calls[2].message.length < 2000);
   assert.match(calls[2].message, /\d{4}-\d{2}-\d{2}T/);
   assert.deepEqual(calls[3], { kind: "sync", booking: updatedBooking });
   assert.match(events.at(-1).payload.content, /Notiz Nr\. 3 wurde gelöscht/);

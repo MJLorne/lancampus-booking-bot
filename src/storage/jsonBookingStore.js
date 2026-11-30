@@ -4,9 +4,9 @@ import {
   appendBookingNote,
   deleteBookingNote as deleteBookingNoteInChecklist,
   editBookingNote as editBookingNoteInChecklist,
+  normalizeBookingNoteIdentities,
   resolveBookingNoteId as resolveBookingNoteIdInChecklist,
 } from "../services/bookingNotesService.js";
-import { normalizeCleaningChecklist } from "../services/cleaningService.js";
 
 let writeQueue = Promise.resolve();
 
@@ -95,11 +95,14 @@ export async function mutateCleaningChecklist(bookingId, mutate) {
     const idx = bookings.findIndex((b) => String(b.booking_id) === String(bookingId));
     if (idx < 0) return null;
 
-    const cleaning = normalizeCleaningChecklist(bookings[idx].cleaning_checklist);
+    const cleaning = normalizeBookingNoteIdentities(bookings[idx]);
     const nextCleaning = await mutate(cleaning, bookings[idx]);
     bookings[idx] = {
       ...bookings[idx],
-      cleaning_checklist: normalizeCleaningChecklist(nextCleaning ?? cleaning),
+      cleaning_checklist: normalizeBookingNoteIdentities({
+        ...bookings[idx],
+        cleaning_checklist: nextCleaning ?? cleaning,
+      }),
       updated_at: new Date().toISOString(),
     };
 

@@ -98,6 +98,55 @@ test("JSON store deletes only the selected note by its displayed number", async 
   );
 });
 
+test("JSON store keeps stale overview numbers bound after an earlier note is deleted", async () => {
+  await resetStore();
+  await store.addBookingNote("booking-1", { type: "allgemein", text: "Erste" });
+  await store.addBookingNote("booking-1", { type: "schaden", text: "Zweite" });
+  await store.addBookingNote("booking-1", { type: "fundsache", text: "Dritte" });
+
+  const firstId = await store.resolveBookingNoteId("booking-1", 1);
+  await store.deleteBookingNote("booking-1", firstId);
+
+  const staleSecondId = await store.resolveBookingNoteId("booking-1", 2);
+  await store.editBookingNote("booking-1", staleSecondId, { text: "Zweite bearbeitet" });
+
+  const booking = await store.getBooking("booking-1");
+  assert.deepEqual(
+    booking.cleaning_checklist.meta.notes.map(({ number, text }) => ({ number, text })),
+    [
+      { number: 2, text: "Zweite bearbeitet" },
+      { number: 3, text: "Dritte" },
+    ]
+  );
+  await assert.rejects(
+    store.resolveBookingNoteId("booking-1", 1),
+    (err) => err?.code === "BOOKING_NOTE_NOT_FOUND"
+  );
+});
+
+test("JSON store atomically repairs duplicate and malformed legacy note identities", async () => {
+  await resetStore();
+  const duplicate = "00000000-0000-4000-8000-000000000201";
+  await store.mutateCleaningChecklist("booking-1", (cleaning) => {
+    cleaning.meta.notes = [
+      { id: duplicate, number: 7, text: "Erste" },
+      { id: duplicate, number: 7, text: "Zweite" },
+      { id: "kaputt", number: null, text: "Dritte" },
+    ];
+    cleaning.meta.next_note_number = 1;
+    return cleaning;
+  });
+
+  const targetId = await store.resolveBookingNoteId("booking-1", 8);
+  const booking = await store.getBooking("booking-1");
+  const notes = booking.cleaning_checklist.meta.notes;
+  assert.equal(targetId, notes[1].id);
+  assert.deepEqual(notes.map((note) => note.number), [7, 8, 9]);
+  assert.equal(booking.cleaning_checklist.meta.next_note_number, 10);
+  assert.equal(new Set(notes.map((note) => note.id)).size, 3);
+  assert.ok(notes.every((note) => /^[0-9a-f-]{36}$/i.test(note.id)));
+});
+
 test("JSON store binds a displayed number to a stable id before concurrent shifts", async () => {
   await resetStore();
   await store.mutateCleaningChecklist("booking-1", (cleaning) => {

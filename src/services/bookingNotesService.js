@@ -12,29 +12,68 @@ export class BookingNoteError extends Error {
   }
 }
 
-function requireNoteIndex(notes, number) {
-  if (!Number.isInteger(number) || number <= 0) {
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function isPositiveNoteNumber(value) {
+  return Number.isSafeInteger(value) && value > 0;
+}
+
+function requireNextNoteNumber(value) {
+  if (!isPositiveNoteNumber(value)) {
+    throw new BookingNoteError(
+      "BOOKING_NOTE_NUMBER_CONFLICT",
+      "Es kann keine eindeutige Notiznummer mehr vergeben werden. Die Änderung wurde abgebrochen."
+    );
+  }
+  return value;
+}
+
+function requireAllocatableNoteNumber(value) {
+  requireNextNoteNumber(value);
+  if (value >= Number.MAX_SAFE_INTEGER) {
+    throw new BookingNoteError(
+      "BOOKING_NOTE_NUMBER_CONFLICT",
+      "Es kann keine eindeutige Notiznummer mehr vergeben werden. Die Änderung wurde abgebrochen."
+    );
+  }
+  return value;
+}
+
+function requireNoteNumberIndex(notes, number) {
+  if (!isPositiveNoteNumber(number)) {
     throw new BookingNoteError(
       "INVALID_BOOKING_NOTE_NUMBER",
       "Die Notiznummer muss eine positive ganze Zahl sein."
     );
   }
-  const index = number - 1;
-  if (index >= notes.length) {
+  const matches = notes.reduce((indexes, note, index) => {
+    if (note?.number === number) indexes.push(index);
+    return indexes;
+  }, []);
+  if (matches.length !== 1) {
     throw new BookingNoteError("BOOKING_NOTE_NOT_FOUND", `Notiz Nr. ${number} wurde nicht gefunden.`);
   }
-  return index;
+  return matches[0];
 }
 
 function requireNoteIdIndex(notes, noteId) {
-  const index = notes.findIndex((note) => note?.id === noteId);
-  if (index < 0) {
+  const matches = notes.reduce((indexes, note, index) => {
+    if (note?.id === noteId) indexes.push(index);
+    return indexes;
+  }, []);
+  if (matches.length > 1) {
+    throw new BookingNoteError(
+      "BOOKING_NOTE_ID_CONFLICT",
+      "Die ausgewählte Notiz ist nicht eindeutig. Die Änderung wurde aus Sicherheitsgründen abgebrochen."
+    );
+  }
+  if (matches.length === 0) {
     throw new BookingNoteError(
       "BOOKING_NOTE_NOT_FOUND",
       "Die ausgewählte Notiz existiert nicht mehr. Bitte aktualisiere die Übersicht und versuche es erneut."
     );
   }
-  return index;
+  return matches[0];
 }
 
 function normalizeNoteText(value) {
@@ -43,31 +82,96 @@ function normalizeNoteText(value) {
   return text;
 }
 
-export function assignMissingBookingNoteIds(booking, { id = randomUUID } = {}) {
+function createUniqueNoteId(usedIds, id) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const candidate = id();
+    const identityKey = typeof candidate === "string" ? candidate.toLowerCase() : "";
+    if (UUID_PATTERN.test(identityKey) && !usedIds.has(identityKey)) {
+      usedIds.add(identityKey);
+      return candidate;
+    }
+  }
+  throw new BookingNoteError(
+    "BOOKING_NOTE_ID_CONFLICT",
+    "Für die Notizen konnte keine eindeutige ID erzeugt werden. Die Änderung wurde abgebrochen."
+  );
+}
+
+export function normalizeBookingNoteIdentities(booking, { id = randomUUID } = {}) {
   const cleaning = normalizeCleaningChecklist(booking?.cleaning_checklist);
   cleaning.meta ??= {};
   const notes = Array.isArray(cleaning.meta.notes) ? cleaning.meta.notes : [];
-  cleaning.meta.notes = notes.map((note) => note?.id ? note : { ...(note || {}), id: id() });
+
+  const usedNumbers = new Set();
+  let maxNumber = 0;
+  for (const note of notes) {
+    if (isPositiveNoteNumber(note?.number) && !usedNumbers.has(note.number)) {
+      usedNumbers.add(note.number);
+      maxNumber = Math.max(maxNumber, note.number);
+    }
+  }
+  let nextNumber = isPositiveNoteNumber(cleaning.meta.next_note_number)
+    ? Math.max(cleaning.meta.next_note_number, maxNumber + 1)
+    : maxNumber + 1;
+
+  const assignedNumbers = new Set();
+  const usedIds = new Set();
+  cleaning.meta.notes = notes.map((rawNote) => {
+    const note = rawNote && typeof rawNote === "object" ? rawNote : {};
+    let number = note.number;
+    if (!isPositiveNoteNumber(number) || assignedNumbers.has(number)) {
+      while (usedNumbers.has(nextNumber) || assignedNumbers.has(nextNumber)) nextNumber += 1;
+      requireAllocatableNoteNumber(nextNumber);
+      number = nextNumber;
+      nextNumber += 1;
+    }
+    assignedNumbers.add(number);
+    usedNumbers.add(number);
+
+    let noteId = note.id;
+    const identityKey = typeof noteId === "string" ? noteId.toLowerCase() : "";
+    if (!UUID_PATTERN.test(identityKey) || usedIds.has(identityKey)) {
+      noteId = createUniqueNoteId(usedIds, id);
+    } else {
+      usedIds.add(identityKey);
+    }
+    return { ...note, id: noteId, number };
+  });
+
+  const normalizedMax = cleaning.meta.notes.reduce(
+    (maximum, note) => Math.max(maximum, note.number),
+    0
+  );
+  cleaning.meta.next_note_number = requireNextNoteNumber(
+    Math.max(nextNumber, normalizedMax + 1)
+  );
   return cleaning;
 }
 
+export const assignMissingBookingNoteIds = normalizeBookingNoteIdentities;
+
 export function resolveBookingNoteId(booking, number, options) {
-  const cleaning = assignMissingBookingNoteIds(booking, options);
-  const noteId = cleaning.meta.notes[requireNoteIndex(cleaning.meta.notes, number)].id;
+  const cleaning = normalizeBookingNoteIdentities(booking, options);
+  const noteId = cleaning.meta.notes[requireNoteNumberIndex(cleaning.meta.notes, number)].id;
   return { cleaning, noteId };
 }
 
 export function appendBookingNote(booking, note, { now = () => new Date(), id = randomUUID } = {}) {
-  const cleaning = normalizeCleaningChecklist(booking?.cleaning_checklist);
-  cleaning.meta ??= {};
+  const cleaning = normalizeBookingNoteIdentities(booking, { id });
   const existingNotes = Array.isArray(cleaning.meta.notes) ? cleaning.meta.notes : [];
   const type = ALLOWED_NOTE_TYPES.has(note?.type) ? note.type : "allgemein";
   const text = normalizeNoteText(note?.text);
+  const noteId = createUniqueNoteId(
+    new Set(existingNotes.map((entry) => entry.id.toLowerCase())),
+    id
+  );
 
+  const number = requireAllocatableNoteNumber(cleaning.meta.next_note_number);
   cleaning.meta.notes = [
     ...existingNotes,
     {
-      id: id(),
+      id: noteId,
+      number,
       type,
       text,
       created_by: note?.created_by || null,
@@ -75,13 +179,13 @@ export function appendBookingNote(booking, note, { now = () => new Date(), id = 
       created_at: now().toISOString(),
     },
   ].slice(-50);
+  cleaning.meta.next_note_number = number + 1;
 
   return cleaning;
 }
 
-export function editBookingNote(booking, noteId, updates, { now = () => new Date() } = {}) {
-  const cleaning = normalizeCleaningChecklist(booking?.cleaning_checklist);
-  cleaning.meta ??= {};
+export function editBookingNote(booking, noteId, updates, { now = () => new Date(), id = randomUUID } = {}) {
+  const cleaning = normalizeBookingNoteIdentities(booking, { id });
   const notes = Array.isArray(cleaning.meta.notes) ? cleaning.meta.notes : [];
   const index = requireNoteIdIndex(notes, noteId);
   const existing = notes[index] && typeof notes[index] === "object" ? notes[index] : {};
@@ -102,9 +206,8 @@ export function editBookingNote(booking, noteId, updates, { now = () => new Date
   return cleaning;
 }
 
-export function deleteBookingNote(booking, noteId) {
-  const cleaning = normalizeCleaningChecklist(booking?.cleaning_checklist);
-  cleaning.meta ??= {};
+export function deleteBookingNote(booking, noteId, { id = randomUUID } = {}) {
+  const cleaning = normalizeBookingNoteIdentities(booking, { id });
   const notes = Array.isArray(cleaning.meta.notes) ? cleaning.meta.notes : [];
   const index = requireNoteIdIndex(notes, noteId);
   cleaning.meta.notes = notes.filter((_, noteIndex) => noteIndex !== index);

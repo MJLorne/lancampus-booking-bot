@@ -83,9 +83,11 @@ erforderlich ist. Alte Buchungen ohne Notizfeld bleiben unverändert nutzbar.
 
 Mit `/notiz-bearbeiten nummer:<Nr.> text:<Text>` und
 `/notiz-löschen nummer:<Nr.>` können berechtigte Mitglieder Einträge anhand
-der in der Übersicht angezeigten Nummer verwalten. Beim ersten Zugriff erhalten
-alte Notizen automatisch eine stabile interne ID. Dadurch bleibt das ausgewählte
-Ziel auch dann eindeutig, wenn parallel eine andere Notiz gelöscht wird.
+der in der Übersicht angezeigten, dauerhaft gespeicherten Nummer verwalten.
+Nummern werden nie neu vergeben; nach Löschungen bleiben daher Lücken bestehen.
+Beim ersten gesperrten Zugriff werden alte Notizen atomar auf eindeutige UUIDs
+und dauerhafte Nummern migriert. Dadurch verweist auch eine ältere Übersicht
+nach dem Löschen einer anderen Notiz weiterhin auf dasselbe Ziel.
 Löschungen werden mit Buchung, ausführender Person, Notiz-ID, Typ, Text und
 Zeitpunkt im Audit-Channel protokolliert. Schlägt Audit- oder Discord-Sync nach
 dem Speichern fehl, bleibt die Löschung bestehen und der Command zeigt eine
@@ -160,8 +162,8 @@ nachgeholt, solange die Anreise noch in der Zukunft liegt.
 | `/refresh`          | Manage Channels    | Embed, Topic und Reinigungsübersicht aktualisieren |
 | `/bookings`         | Manage Channels    | Aktive LanCampus-Buchungen anzeigen |
 | `/notiz`            | Buchungskanal      | Notiz, Sonderwunsch, Schaden oder Fundsache hinterlegen |
-| `/notiz-bearbeiten` | Manage Channels    | Nummerierte Notiz bearbeiten |
-| `/notiz-löschen`    | Manage Channels    | Nummerierte Notiz löschen und auditieren |
+| `/notiz-bearbeiten` | Manage Channels    | Notiz über ihre dauerhafte Nummer bearbeiten |
+| `/notiz-löschen`    | Manage Channels    | Notiz über ihre dauerhafte Nummer löschen und auditieren |
 
 ------------------------------------------------------------------------
 
